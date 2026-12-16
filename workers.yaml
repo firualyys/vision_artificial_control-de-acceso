@@ -1,0 +1,7 @@
+trabajadores:
+  Herbert:
+    codigo: '220364'
+    cargo: ingeniero en Redes
+    area: OTI
+    zonas_autorizadas:
+    - Tableros_Electricos

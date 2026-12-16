@@ -1,0 +1,74 @@
+# ============================================================
+#  Sistema de Detección de Personas No Autorizadas
+# ============================================================
+
+# --- Detección + Tracking (YOLOv8 + ByteTrack) ---
+deteccion:
+  pesos: models/yolov8n.pt        # Se descarga sola si no existe
+  confianza: 0.40
+  iou: 0.50
+  imgsz: 640
+  tracker: bytetrack.yaml         # o botsort.yaml
+  clases_objetos:                 # objetos COCO que lleva una persona (contexto)
+    24: mochila
+    26: bolso
+    28: maleta
+    67: celular
+  largo_trazado: 40               # nº de puntos del trazado de cada persona
+
+# --- Reconocimiento facial (OpenCV YuNet + SFace) ---
+rostros:
+  habilitado: true
+  detector: models/face_detection_yunet_2023mar.onnx
+  reconocedor: models/face_recognition_sface_2021dec.onnx
+  base_datos: data/rostros.npz
+  umbral_coseno: 0.363            # recomendado por OpenCV para SFace
+  cada_n_frames: 3                # intentar identificar cada N frames
+  votos_confirmar: 3              # coincidencias para confirmar a un trabajador
+  votos_desconocido: 6            # rostros sin coincidencia para declarar "Desconocido"
+
+# --- Odometría visual monocular (ORB + matriz esencial) ---
+odometria:
+  habilitado: true
+  calibracion: data/calibracion.npz   # si no existe se usa una K aproximada
+  n_features: 2000
+  ratio_lowe: 0.75
+  min_matches: 60
+  min_inliers: 40
+  desplazamiento_min_px: 4.0
+  escala_paso: 1.0
+  asumir_avance: true
+  enmascarar_personas: true
+
+# --- Zonas de la planta ---
+zonas:
+  modo: aruco                     # aruco | mapa | fija
+  zona_por_defecto: Almacen
+  diccionario_aruco: DICT_4X4_50
+  marcadores:
+    0: Almacen
+    1: Soldadura
+    2: Tableros_Electricos
+  rectangulos_mapa:
+    Almacen: [-100, -100, 100, 10]
+    Soldadura: [-100, 10, 100, 25]
+    Tableros_Electricos: [-100, 25, 100, 100]
+  reglas:                         # restringida: solo personal con permiso para esa zona
+    Almacen: {restringida: false}
+    Soldadura: {restringida: true}
+    Tableros_Electricos: {restringida: true}
+
+# --- Privacidad ---
+privacidad:
+  # "verificados":  oculta el rostro del personal autorizado; el intruso queda visible como evidencia
+  # "desconocidos" | "todos" | "ninguno"
+  politica: verificados
+  metodo: pixelado               # pixelado | gaussiano
+
+# --- Eventos / alertas ---
+eventos:
+  enfriamiento_s: 30.0           # no repetir la misma alerta de la misma persona antes de X s
+  guardar_capturas: true
+  frames_olvidar_track: 60
+  max_s_sin_identificar: 4.0     # zona restringida: alerta si el rostro no se identifica en X s
+  max_s_permanencia: 20.0        # alerta de merodeo para personas no autorizadas

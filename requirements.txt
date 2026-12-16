@@ -1,0 +1,9 @@
+ultralytics>=8.1
+opencv-contrib-python>=4.8
+numpy
+pyyaml
+lap
+matplotlib
+streamlit>=1.43
+imageio-ffmpeg
+reportlab

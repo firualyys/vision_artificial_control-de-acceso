@@ -1,0 +1,14 @@
+{
+  "frames": 63,
+  "duracion_video_s": 2.1,
+  "fps_promedio_proceso": 3.18,
+  "personas_distintas": 1,
+  "personas_no_autorizadas": 0,
+  "keyframes_vo": 0,
+  "eventos_por_tipo": {
+    "IDENTIFICADO": 1
+  },
+  "identidades": [
+    "Herbert"
+  ]
+}
