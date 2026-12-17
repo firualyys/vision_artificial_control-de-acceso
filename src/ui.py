@@ -4,7 +4,10 @@ Estilo "centro de monitoreo de seguridad": fondo casi negro, paneles sobrios,
 telemetría en tipografía monoespaciada y colores reservados para estados.
 Un color de estado nunca va solo: siempre acompañado de un texto.
 """
+import base64
 import html
+
+import cv2
 
 import streamlit as st
 
@@ -33,6 +36,10 @@ EVENTOS = {
     "ACCESO_INDEBIDO": ("critico", "Acceso indebido", "CRÍTICO"),
     "SIN_IDENTIFICAR": ("serio", "Rostro no visible", "ALTO"),
     "MERODEO": ("aviso", "Permanencia prolongada", "MEDIO"),
+    "PERSONA_CAIDA": ("critico", "Persona caída", "CRÍTICO"),
+    "MANOS_ARRIBA": ("critico", "Manos arriba / auxilio", "CRÍTICO"),
+    "POSTURA_AGACHADA": ("serio", "Persona agachada", "ALTO"),
+    "CORRIENDO": ("aviso", "Persona corriendo", "MEDIO"),
     "IDENTIFICADO": ("bien", "Personal identificado", "INFO"),
 }
 
@@ -56,7 +63,7 @@ CSS = """
 }
 #MainMenu, footer, [data-testid="stAppDeployButton"], [data-testid="stDecoration"] { display: none !important; }
 [data-testid="stHeader"] { background: transparent; }
-.block-container, [data-testid="stMainBlockContainer"] { padding-top: 1.2rem; padding-bottom: 2.5rem; max-width: 1560px; }
+.block-container, [data-testid="stMainBlockContainer"] { padding: 1.1rem 1.6rem 1rem; max-width: none; }
 
 /* ---------- consola lateral ---------- */
 section[data-testid="stSidebar"] { background: #06080C; border-right: 1px solid #1E2733; }
@@ -129,14 +136,57 @@ section[data-testid="stSidebar"] { background: #06080C; border-right: 1px solid 
   background: #131A24; border: 1px solid #2A3544; }
 [class*="st-key-card_cam"] img { border-radius: 4px; }
 .nosignal { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
-  min-height: 380px; border-radius: 4px; background-color: #05070A;
+  min-height: 62vh; border-radius: 4px; background-color: #05070A;
   background-image: repeating-linear-gradient(0deg, rgba(255,255,255,0.018) 0 1px, transparent 1px 3px); }
 .nosignal .n1 { font-family: var(--mono); font-size: 13px; font-weight: 600; letter-spacing: .2em; color: #5B6575; margin-top: 12px; }
 .nosignal .n2 { font-size: 12.5px; color: #5B6575; margin-top: 6px; max-width: 380px; line-height: 1.5; }
 .nosignal.sm { min-height: 150px; }
 
+/* ---------- monitoreo: cámara grande + panel derecho ---------- */
+[class*="st-key-panel_der"] { border-left: 1px solid #1A222D; padding-left: 22px; min-height: calc(100vh - 2.2rem); }
+[class*="st-key-panel_der"] iframe { display: block; }
+/* navegación compacta (radio horizontal como enlaces) */
+[class*="st-key-nav"] [role="radiogroup"] { gap: 4px 6px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid #1A222D; }
+[class*="st-key-nav"] [data-testid="stRadioOption"] { margin: 0 !important; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+[class*="st-key-nav"] [data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) { display: none; }
+[class*="st-key-nav"] [data-testid="stRadioOption"] p { font-size: 12.5px; color: #7F8B99; font-weight: 500; }
+[class*="st-key-nav"] [data-testid="stRadioOption"]:hover p { color: #DCE3EC; }
+[class*="st-key-nav"] [data-selected="true"] { background: #131A24; }
+[class*="st-key-nav"] [data-selected="true"] p { color: #E6EBF2; font-weight: 600; }
+.pag-t { font-size: 22px; font-weight: 700; color: #E6EBF2; margin: 2px 0 10px; letter-spacing: .01em; }
+[class*="st-key-zona_cam"] .camv { max-height: calc(100vh - 3rem); }
+[class*="st-key-zona_cam"] .camv img { max-height: calc(100vh - 3rem); object-fit: contain; }
+[class*="st-key-zona_cam"] .camv:not(.vid) { aspect-ratio: auto; height: calc(100vh - 3rem); }
+/* varias cámaras: una fila (2) o cuadrícula 2 x 2 (3-4) */
+[class*="st-key-grid_cam"] [data-testid="stHorizontalBlock"] { gap: 10px; }
+[class*="st-key-grid_cam"] [data-testid="stVerticalBlock"] { gap: 10px; }
+[class*="st-key-grid_cam_cuad"] .camv { height: calc(50vh - 1.6rem); aspect-ratio: auto; }
+[class*="st-key-grid_cam_cuad"] .camv img { width: 100%; height: 100%; object-fit: contain; }
+[class*="st-key-grid_cam_fila"] .camv:not(.vid) { aspect-ratio: 4 / 3; }
+[class*="st-key-grid_cam"] .camv .ov { font-size: 10px; padding: 4px 8px; }
+[class*="st-key-grid_cam"] .camv .tl { top: 10px; left: 10px; } [class*="st-key-grid_cam"] .camv .bl { bottom: 10px; left: 10px; }
+[class*="st-key-grid_cam"] .camv .br { bottom: 10px; right: 10px; }
+[class*="st-key-panel_der"] [data-testid="stVerticalBlock"] { gap: .55rem; }
+.rot { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #5B6575;
+  margin: 22px 0 4px; }
+.rot:first-child { margin-top: 0; }
+[class*="st-key-subida"] [data-testid="stFileUploaderDropzone"] { padding: 6px 12px; min-height: 0; background: transparent; }
+.camv { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #05070A; }
+.camv.vid { aspect-ratio: auto; }
+.camv img { width: 100%; height: auto; display: block; }
+.camv .ov { position: absolute; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px;
+  font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: .08em; color: #E6EBF2;
+  background: rgba(5,7,10,.62); backdrop-filter: blur(6px); }
+.camv .tl { top: 14px; left: 14px; } .camv .bl { bottom: 14px; left: 14px; } .camv .br { bottom: 14px; right: 14px; }
+.camv .vacio { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 10px; color: #5B6575; font-size: 13px; text-align: center; padding: 0 24px; }
+.camv .vacio b { font-family: var(--mono); letter-spacing: .25em; font-size: 12px; color: #6B7686; }
+.cif { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; margin-bottom: 18px; }
+.cif .v { font-family: var(--mono); font-size: 28px; font-weight: 600; line-height: 1.1; }
+.cif .l { font-size: 12px; color: #7F8B99; margin-top: 2px; }
+
 /* ---------- bitácora ---------- */
-.log { display: flex; flex-direction: column; max-height: 520px; overflow-y: auto; }
+.log { display: flex; flex-direction: column; max-height: 42vh; overflow-y: auto; }
 .log .row { display: grid; grid-template-columns: 58px 64px 1fr; gap: 8px; align-items: start; padding: 8px 2px;
   border-bottom: 1px solid #18202B; }
 .log .row:last-child { border-bottom: none; }
@@ -253,10 +303,10 @@ def barra_superior(modulos):
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap');
 html,body{{margin:0;background:transparent;font-family:Inter,'Segoe UI',sans-serif;overflow:hidden}}
-.top{{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:11px 16px;background:#0E131A;
- border:1px solid #1E2733;border-radius:6px;box-sizing:border-box;height:66px}}
+.top{{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:6px 2px;background:transparent;
+ border:none;box-sizing:border-box;height:52px}}
 .l{{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 auto}}
-.esc{{width:38px;height:38px;border-radius:6px;background:#131A24;border:1px solid #2A3544;display:flex;align-items:center;justify-content:center;flex:none}}
+.esc{{width:32px;height:32px;border-radius:8px;background:#131A24;border:1px solid #1E2733;display:flex;align-items:center;justify-content:center;flex:none}}
 .t{{font-size:14px;font-weight:700;letter-spacing:.14em;color:#DCE3EC;white-space:nowrap}}
 .v{{font-family:'JetBrains Mono',Consolas,monospace;font-size:10px;color:#3B82F6;border:1px solid #3B82F655;border-radius:3px;padding:1px 5px;margin-left:8px;letter-spacing:.06em;vertical-align:2px}}
 .s{{font-size:12px;color:#7F8B99;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
@@ -266,7 +316,7 @@ html,body{{margin:0;background:transparent;font-family:Inter,'Segoe UI',sans-ser
 .mod{{display:inline-flex;align-items:center;gap:7px;font-family:'JetBrains Mono',Consolas,monospace;font-size:10.5px;color:#AEB8C4;white-space:nowrap}}
 .dot{{width:7px;height:7px;border-radius:50%;display:inline-block}}
 .reloj{{text-align:right;border-left:1px solid #1E2733;padding-left:18px}}
-.hh{{font-family:'JetBrains Mono',Consolas,monospace;font-size:19px;font-weight:600;color:#DCE3EC;letter-spacing:.04em}}
+.hh{{font-family:'JetBrains Mono',Consolas,monospace;font-size:16px;font-weight:600;color:#DCE3EC;letter-spacing:.04em}}
 .ff{{font-family:'JetBrains Mono',Consolas,monospace;font-size:10px;color:#7F8B99;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}}
 .on{{color:#5FD475}}
 @media (max-width:1250px){{.mods{{display:none}}}}
@@ -282,6 +332,39 @@ document.getElementById('h').textContent=d.toLocaleTimeString('es-PE',{{hour12:f
 document.getElementById('f').textContent=d.toLocaleDateString('es-PE',{{day:'2-digit',month:'2-digit',year:'numeric'}});}}
 tick();setInterval(tick,1000);
 </script></body></html>"""
+
+
+def marca_panel(modulos):
+    """Marca, reloj y estado de módulos para la cabecera del panel derecho (documento HTML con reloj en JS)."""
+    mods = "".join(f'<span class="mod">{_dot(e)}{_e(t)}</span>' for e, t in modulos)
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap');
+html,body{{margin:0;background:transparent;font-family:Inter,'Segoe UI',sans-serif;overflow:hidden;color:#DCE3EC}}
+.a{{display:flex;justify-content:space-between;align-items:center;gap:10px}}
+.l{{display:flex;align-items:center;gap:10px}}
+.esc{{width:30px;height:30px;border-radius:8px;background:#131A24;border:1px solid #1E2733;display:flex;align-items:center;justify-content:center}}
+.esc svg{{width:16px;height:16px}}
+.t{{font-size:13px;font-weight:700;letter-spacing:.16em}}
+.s{{font-size:11px;color:#7F8B99;margin-top:1px}}
+.hh{{font-family:'JetBrains Mono',Consolas,monospace;font-size:20px;font-weight:600;letter-spacing:.03em;text-align:right}}
+.ff{{font-family:'JetBrains Mono',Consolas,monospace;font-size:10px;color:#7F8B99;text-align:right;letter-spacing:.06em}}
+.mods{{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:14px}}
+.mod{{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono',Consolas,monospace;font-size:9.5px;color:#8C97A5;letter-spacing:.04em}}
+.dot{{width:6px;height:6px;border-radius:50%;display:inline-block}}
+</style></head><body><div class="a"><div class="l"><div class="esc">{ESCUDO}</div><div>
+<div class="t">{PRODUCTO}</div><div class="s">Centro de monitoreo</div></div></div>
+<div><div class="hh" id="h">--:--:--</div><div class="ff" id="f"></div></div></div>
+<div class="mods">{mods}</div>
+<script>
+function tick(){{const d=new Date();
+document.getElementById('h').textContent=d.toLocaleTimeString('es-PE',{{hour12:false}});
+document.getElementById('f').textContent=d.toLocaleDateString('es-PE',{{day:'2-digit',month:'2-digit',year:'numeric'}});}}
+tick();setInterval(tick,1000);
+</script></body></html>"""
+
+
+def titulo_pagina(texto):
+    return f'<div class="pag-t">{_e(texto)}</div>'
 
 
 def marca_sidebar():
@@ -329,7 +412,57 @@ def banner(estado, titulo, texto=""):
             f'<span class="bx">{_e(texto)}</span></div>')
 
 
-def cabecera_camara(camara, zona, estado, fps=None):
+def rotulo(texto):
+    """Título pequeño de sección (panel derecho del monitoreo)."""
+    return f'<div class="rot">{_e(texto)}</div>'
+
+
+def cifras(items):
+    """items: [(etiqueta, valor, estado)] en una cuadrícula de 2 columnas, sin recuadros."""
+    celdas = "".join(
+        f'<div><div class="v" style="color:{COLOR[e] if e != "neutro" else COLOR["texto"]}">{_e(v)}</div>'
+        f'<div class="l">{_e(l)}</div></div>' for l, v, e in items)
+    return f'<div class="cif">{celdas}</div>'
+
+
+def vista_camara(frame=None, info="", estado=None, vacio=""):
+    """Video a todo el ancho con los datos superpuestos en las esquinas.
+
+    frame: imagen BGR o None (sin señal). estado: (estado, texto) para la esquina inferior izquierda.
+    """
+    if frame is not None:
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
+        fondo = f'<img src="data:image/jpeg;base64,{base64.b64encode(buf).decode()}"/>'
+        sup = ""          # el propio frame ya trae cámara, zona y hora en su franja superior
+    else:
+        fondo = f'<div class="vacio">{ICONO_SIN_SENAL}<b>SIN SEÑAL</b><span>{_e(vacio)}</span></div>'
+        sup = f'<div class="ov tl">{_dot("neutro")}{_e(info)}</div>'
+        info = "EN ESPERA"
+    inf_izq = ""
+    if estado:
+        est, txt = estado
+        inf_izq = (f'<div class="ov bl" style="color:{COLOR[est]}">'
+                   f'{_dot(est, "blink" if est == "critico" else "")}{_e(txt)}</div>')
+    inf_der = f'<div class="ov br">{_e(info)}</div>' if info else ""
+    clase = "camv vid" if frame is not None else "camv"
+    return f'<div class="{clase}">{fondo}{sup}{inf_izq}{inf_der}</div>'
+
+
+def panel_estado(items):
+    """Indicadores en lista vertical (columna derecha del monitoreo). Mismo formato que kpis()."""
+    filas = []
+    for k in items:
+        sub = ""
+        if k.get("sub"):
+            est, txt = k["sub"]
+            sub = f'<div class="s">{_dot(est)}{_e(txt)}</div>'
+        cls = "v txt" if k.get("txt") else "v"
+        filas.append(f'<div class="r"><div><div class="l">{_e(k["lbl"])}</div>{sub}</div>'
+                     f'<div class="{cls}">{_e(k["val"])}</div></div>')
+    return f'<div class="est">{"".join(filas)}</div>'
+
+
+def cabecera_camara(camara, zona, estado, fps=None, alerta=None):
     """estado: 'espera' | 'vivo' | 'finalizado' | progreso (p. ej. '45 %')."""
     if estado == "espera":
         tag = f'<span class="tag">{_dot("neutro")}EN ESPERA</span>'
@@ -340,8 +473,14 @@ def cabecera_camara(camara, zona, estado, fps=None):
     else:
         tag = f'<span class="tag">{_dot("critico", "blink")}REC · {_e(estado)}</span>'
     fps_tag = f'<span class="tag" style="margin-right:6px">{fps:.1f} FPS</span>' if fps else ""
+    pill = ""
+    if alerta:
+        est, txt = alerta
+        c = COLOR[est]
+        pill = (f'<span class="pill" style="color:{c};border-color:{c}66;background:{c}18">'
+                f'{_dot(est, "blink" if est == "critico" else "")}{_e(txt)}</span>')
     return (f'<div class="cam-h"><span class="cam-id">{_e(camara)} <span>/ {_e(str(zona).replace("_", " "))}'
-            f'</span></span><span>{fps_tag}{tag}</span></div>')
+            f'</span></span><span>{pill}{fps_tag}{tag}</span></div>')
 
 
 def sin_senal(titulo, texto, icono=ICONO_SIN_SENAL, chico=False):
@@ -365,7 +504,7 @@ def bitacora(eventos, n=25):
         filas.append(
             f'<div class="row"><span class="tm">{_e(e.get("hora", ""))}</span>{_nivel(est, nivel)}'
             f'<div><div class="tx">{_e(txt)}</div>'
-            f'<div class="mt">ID-{int(e["track_id"]):03d} · {_e(persona)} · {_e(zona)} · t={float(e["t_video_s"]):.1f}s</div>'
+            f'<div class="mt">{_e(e["camara"]) + " · " if e.get("camara") else ""}ID-{int(e["track_id"]):03d} · {_e(persona)} · {_e(zona)} · t={float(e["t_video_s"]):.1f}s</div>'
             f'</div></div>')
     return f'<div class="log">{"".join(filas)}</div>'
 

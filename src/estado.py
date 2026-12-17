@@ -18,6 +18,10 @@ class EstadoPersona:
         self.similitud = 0.0
         self.caja_rostro = None
         self.frame_rostro = -999
+        # postura (estimación de pose)
+        self.pose = None                  # 17 puntos clave (x, y, confianza) o None
+        self.postura_s = {}               # tipo de postura -> segundos que se mantiene
+        self.postura = ""                 # postura de alerta actual (texto corto) o ""
 
     # ---------------- Identidad (votación de rostros) ----------------
     def necesita_identificar(self):

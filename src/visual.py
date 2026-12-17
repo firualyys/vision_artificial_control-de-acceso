@@ -4,6 +4,7 @@ import time
 import cv2
 import numpy as np
 
+from .pose import dibujar_esqueleto
 from .rostros import DESCONOCIDO
 
 VERDE, ROJO, AMARILLO, BLANCO, GRIS = (60, 200, 60), (40, 40, 230), (0, 210, 255), (255, 255, 255), (90, 90, 90)
@@ -59,7 +60,7 @@ def dibujar_trazado(img, trayectoria, color):
     cv2.circle(img, tuple(map(int, pts[-1])), base * 2 + 2, (0, 0, 0), -1, cv2.LINE_AA)
     cv2.circle(img, tuple(map(int, pts[-1])), base * 2, color, -1, cv2.LINE_AA)
 
-def dibujar_personas(img, tracks, estados, alertas_por_id, no_autorizadas):
+def dibujar_personas(img, tracks, estados, alertas_por_id, no_autorizadas, esqueleto=False):
     for t in tracks:
         est = estados[t.id]
         x1, y1, x2, y2 = t.box
@@ -73,7 +74,11 @@ def dibujar_personas(img, tracks, estados, alertas_por_id, no_autorizadas):
         # Trazado: últimos puntos de los pies, más grueso cuanto más reciente
         dibujar_trazado(img, est.trayectoria, color)
 
+        if esqueleto:
+            dibujar_esqueleto(img, est.pose, color)
         cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
+        if est.postura:
+            estado = f"{estado} | {est.postura}"
         nombre = est.etiqueta
         if est.identidad not in (None, DESCONOCIDO):
             nombre += f" ({est.similitud:.2f})"
@@ -167,7 +172,8 @@ def guardar_mapa_final(ruta_png, trayectoria, eventos, marcas):
     ax.plot(tr[:, 0], tr[:, 1], "-", color="tab:blue", lw=2, label="Trayectoria (VO)")
     ax.plot(*tr[0], "go", ms=10, label="Inicio")
     ax.plot(*tr[-1], "ks", ms=8, label="Fin")
-    estilos = {"PERSONA_NO_AUTORIZADA": "rX", "ACCESO_INDEBIDO": "m^", "SIN_IDENTIFICAR": "y*", "MERODEO": "cs"}
+    estilos = {"PERSONA_NO_AUTORIZADA": "rX", "ACCESO_INDEBIDO": "m^", "SIN_IDENTIFICAR": "y*", "MERODEO": "cs",
+               "PERSONA_CAIDA": "kv", "MANOS_ARRIBA": "rP"}
     for tipo, est in estilos.items():
         pts = [(e["x"], e["z"]) for e in eventos if e["tipo"] == tipo]
         if pts:

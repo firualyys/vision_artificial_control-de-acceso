@@ -23,12 +23,13 @@ from src import ui
 from src.analitica import cargar_eventos, cargar_sesiones, evaluar_biometria, medir_velocidad
 from src.reporte import generar_informe
 from src.base_rostros import carpeta_trabajador, construir_base, leer_imagen, listar_fotos
+from src.captura_rostro import CapturaGuiada
 from src.sistema import SistemaVigilancia
 from src.utils import cargar_yaml, ruta
 from src.visual import _mapa
 
 st.set_page_config(page_title=f"{ui.PRODUCTO} · Centro de Monitoreo", page_icon=str(ruta("assets/icono.png")),
-                   layout="wide", initial_sidebar_state="expanded")
+                   layout="wide", initial_sidebar_state="collapsed")
 ui.aplicar_estilos()
 
 CFG_BASE = cargar_yaml("config.yaml")
@@ -43,9 +44,10 @@ PRIVACIDAD = {
 COLUMNAS_EVENTOS = {"hora": "Hora", "t_video_s": "t video (s)", "tipo": "Evento", "track_id": "ID",
                     "persona": "Persona", "zona": "Zona", "detalle": "Detalle"}
 INTRUSION = ["PERSONA_NO_AUTORIZADA", "ACCESO_INDEBIDO"]
-ALARMA = INTRUSION + ["SIN_IDENTIFICAR"]          # eventos que activan la sirena
+ALARMA = INTRUSION + ["SIN_IDENTIFICAR", "PERSONA_CAIDA", "MANOS_ARRIBA"]   # eventos que activan la sirena
 ICONO_EVENTO = {"PERSONA_NO_AUTORIZADA": "🚨", "ACCESO_INDEBIDO": "⛔", "SIN_IDENTIFICAR": "⚠️",
-                "MERODEO": "⏱️", "IDENTIFICADO": "✅"}
+                "MERODEO": "⏱️", "IDENTIFICADO": "✅", "PERSONA_CAIDA": "🆘", "MANOS_ARRIBA": "🙌",
+                "POSTURA_AGACHADA": "🔻", "CORRIENDO": "🏃"}
 
 
 # ================================================================ utilidades
@@ -131,193 +133,351 @@ def estado_modulos():
     ]
 
 
-# ================================================================ consola lateral
-def barra_lateral():
-    sb = st.sidebar
-    ui.md(sb, ui.marca_sidebar())
+# ================================================================ controles de vigilancia
+FUENTES = ["Video", "Webcam", "Celular"]
+EJEMPLO_URL = "http://192.168.1.5:8080/video"
 
-    ui.md(sb, ui.etiqueta("Fuente de video"))
-    fuente = sb.radio("Fuente", ["Archivo de video", "Cámara web"], label_visibility="collapsed")
 
-    ui.md(sb, ui.etiqueta("Tipo de cámara"))
-    tipo = sb.radio("Tipo", ["Cámara fija", "Cámara de patrullaje"], label_visibility="collapsed",
-                    captions=["Vigila una zona (CCTV o video)", "Recorrido con marcadores ArUco y odometría visual"])
-    cfg = copy.deepcopy(CFG_BASE)
-    movil = tipo == "Cámara de patrullaje"
-    zona = None
-    if not movil:
-        ui.md(sb, ui.etiqueta("Zona vigilada"))
-        zona = sb.selectbox("Zona", ZONAS, format_func=bonito, label_visibility="collapsed")
-        regla = cfg["zonas"]["reglas"][zona]
-        restringida = sb.toggle("Zona restringida", bool(regla.get("restringida")),
-                                help="Solo puede entrar el personal con permiso para esta zona")
-        cfg["zonas"].update(modo="fija", zona_por_defecto=zona)
-        cfg["zonas"]["reglas"][zona] = {"restringida": restringida}
-        cfg["odometria"]["habilitado"] = False
+def es_en_vivo(origen):
+    """Webcam (índice) o celular / cámara IP (URL): no tienen un número fijo de frames."""
+    return not isinstance(origen, str) or origen.lower().startswith(("http://", "https://", "rtsp://"))
 
-    ui.md(sb, ui.etiqueta("Parámetros"))
-    with sb.expander("Opciones avanzadas", icon=":material/tune:"):
+
+def url_valida(url):
+    url = (url or "").strip()
+    return url if url.lower().startswith(("http://", "https://", "rtsp://")) else None
+
+
+def guardar_subida(archivo):
+    carpeta = ruta("data/videos/subidos")
+    carpeta.mkdir(parents=True, exist_ok=True)
+    destino = carpeta / archivo.name
+    if not destino.exists() or destino.stat().st_size != archivo.size:
+        destino.write_bytes(archivo.getbuffer())
+    return str(destino)
+
+
+def campo_url(clave):
+    return url_valida(st.text_input("Dirección del celular", key=clave, placeholder=EJEMPLO_URL,
+                                    help="App IP Webcam (Android) o DroidCam. El celular y la PC deben "
+                                         "estar en la misma red Wi-Fi."))
+
+
+def ajustes(cfg):
+    """Ajustes avanzados comunes a todas las cámaras (botón de engranaje)."""
+    with st.popover("", icon=":material/tune:", width="stretch", help="Ajustes"):
         cfg["rostros"]["habilitado"] = st.toggle("Reconocimiento facial", True)
+        pose = cfg.setdefault("pose", {})
+        pose["habilitado"] = st.toggle("Análisis de postura", True,
+                                       help="Caídas, manos arriba, personas agachadas o corriendo")
+        pose["dibujar_esqueleto"] = st.toggle("Mostrar esqueleto", True, disabled=not pose["habilitado"])
         cfg["privacidad"]["politica"] = PRIVACIDAD[st.selectbox("Privacidad", list(PRIVACIDAD))]
         cfg["eventos"]["max_s_permanencia"] = st.slider(
             "Permanencia máxima de un no autorizado (s)", 5, 120, int(cfg["eventos"]["max_s_permanencia"]), 5,
             help="Después de este tiempo se genera una alerta de merodeo")
         cfg["deteccion"]["confianza"] = st.slider("Confianza mínima de detección", 0.20, 0.80,
                                                   float(cfg["deteccion"]["confianza"]), 0.05)
-        ancho = st.select_slider("Resolución de análisis", [640, 800, 960, 1280], value=960,
+        ancho = st.select_slider("Resolución de análisis", [480, 640, 800, 960, 1280],
+                                 value=640 if st.session_state.get("ctl_modo") == "Varias cámaras" else 960,
                                  format_func=lambda v: f"{v} px")
         saltar = st.slider("Analizar 1 de cada N frames", 1, 4, 1, help="Valores mayores = más rápido")
         st.toggle("Alarma sonora en intrusiones", True, key="alarma")
-    return cfg, fuente, ancho, saltar, movil, zona
+    return ancho, saltar
+
+
+def fija(cfg, zona, restringida=None):
+    """Copia de la configuración para una cámara fija que vigila una zona."""
+    c = copy.deepcopy(cfg)
+    c["zonas"].update(modo="fija", zona_por_defecto=zona)
+    if restringida is not None:
+        c["zonas"]["reglas"][zona] = {"restringida": restringida}
+    c["odometria"]["habilitado"] = False
+    return c
+
+
+def controles_una(cfg):
+    fuente = st.segmented_control("Fuente", FUENTES, default="Video", label_visibility="collapsed",
+                                  key="ctl_fuente") or "Video"
+    tipo = st.segmented_control("Tipo de cámara", ["Cámara fija", "Patrullaje"], default="Cámara fija",
+                                label_visibility="collapsed", key="ctl_tipo",
+                                help="Patrullaje: recorrido con marcadores ArUco y odometría visual") or "Cámara fija"
+    movil = tipo == "Patrullaje"
+    zona, restringida = None, None
+    if not movil:
+        c1, c2 = st.columns([1.25, 1], vertical_alignment="center")
+        zona = c1.selectbox("Zona", ZONAS, format_func=bonito, label_visibility="collapsed", key="ctl_zona")
+        restringida = c2.toggle("Restringida", bool(cfg["zonas"]["reglas"][zona].get("restringida")),
+                                key=f"ctl_rest_{zona}", help="Solo puede entrar el personal con permiso para esta zona")
+    origen = None
+    if fuente == "Video":
+        with st.container(key="subida"):
+            archivo = st.file_uploader("Grabación a analizar", type=["mp4", "avi", "mov", "mkv", "webm"],
+                                       label_visibility="collapsed")
+        if archivo is not None:
+            origen = guardar_subida(archivo)
+    elif fuente == "Webcam":
+        origen = int(st.number_input("Índice de la cámara web", 0, 5, 0, help="0 = cámara integrada del equipo"))
+    else:
+        origen = campo_url("ctl_url")
+    nombre = {"Webcam": "CAM-WEB", "Celular": "CAM-CEL"}.get(fuente, "CAM-PATRULLA" if movil else "CAM-01")
+    return [{"nombre": nombre, "origen": origen, "zona": zona, "restringida": restringida, "movil": movil}]
+
+
+def controles_varias():
+    n = st.segmented_control("Cantidad de cámaras", [2, 3, 4], default=2, key="ctl_ncam",
+                             format_func=lambda v: f"{v} cámaras", label_visibility="collapsed") or 2
+    with st.container(key="subida"):
+        archivos = st.file_uploader("Videos de las cámaras", type=["mp4", "avi", "mov", "mkv", "webm"],
+                                    accept_multiple_files=True, label_visibility="collapsed")
+    videos = {a.name: guardar_subida(a) for a in archivos or []}
+    nombres = list(videos)
+    camaras = []
+    cols = st.columns(2, gap="small")
+    for i in range(n):
+        nombre = f"CAM-{i + 1:02d}"
+        k = f"m{i}"
+        # valores actuales (para la etiqueta del botón, que se dibuja antes que su contenido)
+        fuente = st.session_state.get(f"{k}_fuente") or "Video"
+        zona = st.session_state.get(f"{k}_zona", ZONAS[i % len(ZONAS)])
+        if fuente == "Video":
+            idx = min(i, len(nombres) - 1)
+            vid = st.session_state.get(f"{k}_video") if st.session_state.get(f"{k}_video") in videos else (
+                nombres[idx] if nombres else None)
+            origen = videos.get(vid)
+        elif fuente == "Webcam":
+            origen = int(st.session_state.get(f"{k}_idx", 0))
+        else:
+            origen = url_valida(st.session_state.get(f"{k}_url"))
+        listo = ":material/check_circle:" if origen is not None else ":material/radio_button_unchecked:"
+        with cols[i % 2].popover(nombre, icon=listo, width="stretch", help=f"{nombre} · {bonito(zona)} · {fuente}"):
+            st.selectbox("Zona", ZONAS, index=ZONAS.index(zona), format_func=bonito, key=f"{k}_zona")
+            st.segmented_control("Fuente", FUENTES, default="Video", key=f"{k}_fuente")
+            if fuente == "Video":
+                if nombres:
+                    st.selectbox("Video", nombres, index=nombres.index(vid) if vid in nombres else 0,
+                                 key=f"{k}_video")
+                else:
+                    st.caption("Suba uno o más videos en el recuadro del panel.")
+            elif fuente == "Webcam":
+                st.number_input("Índice de la cámara web", 0, 5, 0, key=f"{k}_idx")
+            else:
+                campo_url(f"{k}_url")
+        camaras.append({"nombre": nombre, "origen": origen, "zona": zona, "restringida": None, "movil": False})
+    return camaras
+
+
+def controles():
+    """Controles de vigilancia (panel derecho). Devuelve la lista de cámaras y los ajustes comunes."""
+    cfg = copy.deepcopy(CFG_BASE)
+    ui.md(st, ui.rotulo("Cámaras"))
+    modo = st.segmented_control("Modo", ["Una cámara", "Varias cámaras"], default="Una cámara",
+                                label_visibility="collapsed", key="ctl_modo") or "Una cámara"
+    camaras = controles_una(cfg) if modo == "Una cámara" else controles_varias()
+    b1, b2, b3 = st.columns([2, 1.3, 0.7], gap="small")
+    with b3:
+        ancho, saltar = ajustes(cfg)
+    for c in camaras:
+        if c["movil"]:
+            c["cfg"] = copy.deepcopy(cfg)
+        else:
+            c["cfg"] = fija(cfg, c["zona"], c["restringida"])
+    listas = [c for c in camaras if c["origen"] is not None]
+    iniciar = b1.button("Iniciar vigilancia", type="primary", icon=":material/play_arrow:",
+                        disabled=not listas, width="stretch")
+    b2.button("Detener", icon=":material/stop:", width="stretch")   # cualquier clic interrumpe el bucle
+    return camaras, ancho, saltar, iniciar
 
 
 # ================================================================ monitoreo en vivo
-def kpis_monitor(r=None, n_alertas=0):
+def datos_escena(r=None, n_alertas=0):
+    """Cuatro cifras del panel derecho: [(etiqueta, valor, estado)]."""
     if r is None:
-        return [{"lbl": t, "val": "—"} for t in
-                ("Zona", "Personas en escena", "Personal autorizado", "No autorizadas", "Alertas")]
-    return [
-        {"lbl": "Zona", "val": bonito(r["zona"]), "txt": True,
-         "sub": ("aviso", "Acceso restringido") if r["restringida"] else ("bien", "Acceso general")},
-        {"lbl": "Personas en escena", "val": r["personas"],
-         "sub": ("neutro", f"{r['verificando']} en verificación") if r["verificando"] else None},
-        {"lbl": "Personal autorizado", "val": r["autorizadas"]},
-        {"lbl": "No autorizadas", "val": r["no_autorizadas"],
-         "sub": ("critico", "Intrusión detectada") if r["no_autorizadas"] else ("bien", "Sin intrusos")},
-        {"lbl": "Alertas", "val": n_alertas,
-         "sub": ("serio", "Revisar bitácora") if n_alertas else ("bien", "Sin incidencias")},
-    ]
+        return [("Personas", "—", "neutro"), ("Autorizadas", "—", "neutro"),
+                ("No autorizadas", "—", "neutro"), ("Alertas", "—", "neutro")]
+    return [("Personas", r["personas"], "neutro"),
+            ("Autorizadas", r["autorizadas"], "bien" if r["autorizadas"] else "neutro"),
+            ("No autorizadas", r["no_autorizadas"], "critico" if r["no_autorizadas"] else "neutro"),
+            ("Alertas", n_alertas, "serio" if n_alertas else "neutro")]
 
 
-def banner_monitor(r):
+def alerta_monitor(r):
+    """Estado general de la escena: (estado, texto) para la cabecera de la cámara."""
     if r["no_autorizadas"]:
         n = r["no_autorizadas"]
-        return ui.banner("critico", "Intrusión detectada",
-                         f"{n} persona{'s' if n > 1 else ''} no autorizada{'s' if n > 1 else ''} en {bonito(r['zona'])}")
+        return "critico", f"INTRUSIÓN · {n} no autorizada{'s' if n > 1 else ''}"
     if r.get("sin_identificar"):
-        n = r["sin_identificar"]
-        return ui.banner("serio", "Verificación pendiente",
-                         f"{n} persona{'s' if n > 1 else ''} sin identificar en zona restringida {bonito(r['zona'])}")
-    return ui.banner("bien", "Zona segura", f"Sin personas no autorizadas en {bonito(r['zona'])}")
+        return "serio", "VERIFICACIÓN PENDIENTE"
+    return "bien", "ZONA SEGURA"
 
 
-def ejecutar(cfg, origen, ancho, saltar, ph, camara):
-    es_camara = not isinstance(origen, str)
+def abrir_fuente(cam, ancho, saltar):
+    """Abre la fuente de una cámara y crea su sistema de vigilancia. Devuelve None si no entrega imagen."""
+    origen = cam["origen"]
     cap = cv2.VideoCapture(origen)
-    if not cap.isOpened():
-        st.error("No se pudo abrir la fuente de video.")
-        return
-    total = 0 if es_camara else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    ok, frame = cap.read()
+    vivo = es_en_vivo(origen)
+    if vivo:
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)        # siempre el cuadro más reciente
+    ok, frame = cap.read() if cap.isOpened() else (False, None)
     if not ok:
-        st.error("La fuente no entrega imágenes.")
         cap.release()
-        return
+        return None
     esc = min(1.0, ancho / frame.shape[1])
     redim = (lambda f: cv2.resize(f, None, fx=esc, fy=esc)) if esc < 1.0 else (lambda f: f)
     frame = redim(frame)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    fps = fps if 1 < fps <= 120 else 30.0
+    sis = SistemaVigilancia(cam["cfg"], cargar_trabajadores(), frame.shape[1], frame.shape[0],
+                            fps / saltar, con_panel=False, camara=cam["nombre"])
+    total = 0 if vivo else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    return dict(cam, cap=cap, sis=sis, frame=frame, redim=redim, vivo=vivo, total=max(0, total),
+                leidos=1, ok=True, vistos=0, ultima=None, info="", estado=None)
 
-    with st.spinner("Iniciando sistema de vigilancia..."):
-        sis = SistemaVigilancia(cfg, cargar_trabajadores(), frame.shape[1], frame.shape[0],
-                                fps / saltar, con_panel=False, camara=camara)
-    leidos, vistos, ultima_alarma, n_alarma = 1, 0, 0.0, 0
+
+def resumen_global(fuentes, todas=False):
+    """Suma las cifras de todas las cámaras para el panel Escena."""
+    r = {"personas": 0, "autorizadas": 0, "no_autorizadas": 0}
+    alertas = 0
+    for f in fuentes:
+        rf = f["sis"].ultimo_resumen_frame
+        if f["ok"] or todas:
+            for k in r:
+                r[k] += rf.get(k, 0)
+        alertas += sum(1 for e in f["sis"].registro.eventos if e["tipo"] != "IDENTIFICADO")
+    return r, alertas
+
+
+def eventos_todos(fuentes):
+    """Eventos de todas las cámaras, con el nombre de la cámara, en orden de hora."""
+    if len(fuentes) == 1:
+        return fuentes[0]["sis"].registro.eventos
+    ev = [dict(e, camara=f["nombre"]) for f in fuentes for e in f["sis"].registro.eventos]
+    return sorted(ev, key=lambda e: str(e.get("hora", "")))
+
+
+def ejecutar(camaras, ancho, saltar, ph):
+    camaras = [c for c in camaras if c["origen"] is not None]
+    fuentes = []
+    with st.spinner("Conectando cámaras e iniciando el sistema de vigilancia..."):
+        for i, cam in enumerate(camaras):
+            f = abrir_fuente(cam, ancho, saltar)
+            if f is None:
+                ui.md(ph["celdas"][i], ui.vista_camara(
+                    None, info=f"{cam['nombre']} · {bonito(cam['zona'] or '')}",
+                    vacio="No se pudo conectar. Revise la dirección o que el video exista."))
+                st.toast(f"**{cam['nombre']}**: no se pudo abrir la fuente.", icon="⚠️")
+                continue
+            f["celda"] = ph["celdas"][i]
+            fuentes.append(f)
+    if not fuentes:
+        return
+    varias = len(camaras) > 1
+    ultima_alarma, n_alarma, vuelta = 0.0, 0, 0
     try:
-        while ok:
-            vista = sis.procesar(frame)
-            # avisos emergentes y alarma para los eventos nuevos
-            for e in sis.registro.eventos[vistos:]:
-                persona = "Sin identificar" if e["persona"] in ("Pendiente", None) else bonito(e["persona"])
-                st.toast(f"**{nombre_evento(e['tipo'])}** · ID {e['track_id']} · {persona} · {bonito(e['zona'])}",
-                         icon=ICONO_EVENTO.get(e["tipo"], "ℹ️"))
-                if (e["tipo"] in ALARMA and st.session_state.get("alarma", True)
-                        and time.time() - ultima_alarma > 6):
-                    ultima_alarma, n_alarma = time.time(), n_alarma + 1
-                    # unos bytes de silencio distintos cada vez obligan al navegador a reproducir de nuevo
-                    ph["audio"].audio(sonido_alarma() + b"\x00\x00" * n_alarma, format="audio/wav", autoplay=True)
-            vistos = len(sis.registro.eventos)
-            ph["imagen"].image(cv2.cvtColor(vista, cv2.COLOR_BGR2RGB))
-            r = sis.ultimo_resumen_frame
-            alertas = [e for e in sis.registro.eventos if e["tipo"] != "IDENTIFICADO"]
-            ui.md(ph["kpi"], ui.kpis(kpis_monitor(r, len(alertas))))
-            if sis.idx % 5 == 1:
-                ui.md(ph["banner"], banner_monitor(r))
-                estado = "vivo" if es_camara else f"{100 * leidos / max(1, total):.0f} %"
-                ui.md(ph["cab"], ui.cabecera_camara(camara, r["zona"], estado, sis.fps))
-                ui.md(ph["log"], ui.bitacora(sis.registro.eventos))
-                if ph["mapa"] is not None and sis.idx % 10 == 1:
-                    m = _mapa(sis.vo.trayectoria, alertas, sis.zonas.marcas_mapa, 360)
-                    ph["mapa"].image(cv2.cvtColor(m, cv2.COLOR_BGR2RGB))
-            if total:
-                ph["barra"].progress(min(1.0, leidos / total))
-            for _ in range(saltar - 1):
-                cap.grab()
-                leidos += 1
-            ok, frame = cap.read()
-            leidos += 1
-            if ok:
-                frame = redim(frame)
+        while any(f["ok"] for f in fuentes):
+            for f in fuentes:
+                if not f["ok"]:
+                    continue
+                sis = f["sis"]
+                f["ultima"] = sis.procesar(f["frame"])
+                # avisos emergentes y alarma para los eventos nuevos
+                for e in sis.registro.eventos[f["vistos"]:]:
+                    persona = "Sin identificar" if e["persona"] in ("Pendiente", None) else bonito(e["persona"])
+                    cam = f"{f['nombre']} · " if varias else ""
+                    st.toast(f"**{nombre_evento(e['tipo'])}** · {cam}ID {e['track_id']} · {persona} · "
+                             f"{bonito(e['zona'])}", icon=ICONO_EVENTO.get(e["tipo"], "ℹ️"))
+                    if (e["tipo"] in ALARMA and st.session_state.get("alarma", True)
+                            and time.time() - ultima_alarma > 6):
+                        ultima_alarma, n_alarma = time.time(), n_alarma + 1
+                        # unos bytes de silencio distintos cada vez obligan al navegador a reproducir de nuevo
+                        ph["audio"].audio(sonido_alarma() + b"\x00\x00" * n_alarma, format="audio/wav",
+                                          autoplay=True)
+                f["vistos"] = len(sis.registro.eventos)
+                if sis.idx % 5 == 1:
+                    r = sis.ultimo_resumen_frame
+                    avance = "EN VIVO" if f["vivo"] or not f["total"] else f"{100 * f['leidos'] / f['total']:.0f} %"
+                    f["info"] = f"{bonito(r['zona'])} · {avance} · {sis.fps:.1f} FPS"
+                    f["estado"] = alerta_monitor(r)
+                    if ph["mapa"] is not None and sis.idx % 10 == 1:
+                        alertas = [e for e in sis.registro.eventos if e["tipo"] != "IDENTIFICADO"]
+                        m = _mapa(sis.vo.trayectoria, alertas, sis.zonas.marcas_mapa, 360)
+                        ph["mapa"].image(cv2.cvtColor(m, cv2.COLOR_BGR2RGB), width="stretch")
+                ui.md(f["celda"], ui.vista_camara(f["ultima"], info=f["info"], estado=f["estado"]))
+                # siguiente cuadro
+                for _ in range(saltar - 1):
+                    f["cap"].grab()
+                    f["leidos"] += 1
+                ok, frame = f["cap"].read()
+                f["leidos"] += 1
+                if ok:
+                    f["frame"] = f["redim"](frame)
+                else:
+                    # esta cámara terminó: se guarda su registro sin esperar a las demás
+                    f["ok"] = False
+                    f["cap"].release()
+                    st.session_state["ultimo_resumen"] = sis.finalizar()
+                    f["guardado"] = True
+                    ui.md(f["celda"], ui.vista_camara(f["ultima"], info="Análisis finalizado",
+                                                      estado=("bien", "FINALIZADO")))
+            vuelta += 1
+            if vuelta % 5 == 1:
+                r, n_alertas = resumen_global(fuentes)
+                ui.md(ph["kpi"], ui.cifras(datos_escena(r, n_alertas)))
+                ui.md(ph["log"], ui.bitacora(eventos_todos(fuentes)))
+            if not varias and fuentes[0]["total"]:
+                ph["barra"].progress(min(1.0, fuentes[0]["leidos"] / fuentes[0]["total"]))
     finally:
-        # También se ejecuta al pulsar "Detener": guarda video, bitácora, mapa y resumen
-        cap.release()
-        st.session_state["ultimo_resumen"] = sis.finalizar()
-    ui.md(ph["cab"], ui.cabecera_camara(camara, sis.ultimo_resumen_frame.get("zona", "—"), "finalizado"))
-    ui.md(ph["log"], ui.bitacora(sis.registro.eventos))
+        # También se ejecuta al pulsar "Detener": guarda video, bitácora, mapa y resumen de cada cámara
+        for f in fuentes:
+            if not f.get("guardado"):
+                f["cap"].release()
+                st.session_state["ultimo_resumen"] = f["sis"].finalizar()
+    for f in fuentes:
+        ui.md(f["celda"], ui.vista_camara(f["ultima"], info="Análisis finalizado", estado=("bien", "FINALIZADO")))
+    r, n_alertas = resumen_global(fuentes, todas=True)
+    ui.md(ph["kpi"], ui.cifras(datos_escena(r, n_alertas)))
+    ui.md(ph["log"], ui.bitacora(eventos_todos(fuentes)))
     ph["barra"].empty()
-    st.toast("Vigilancia finalizada. El registro está en la pestaña Incidentes.", icon="✅")
+    st.toast("Vigilancia finalizada. El registro está en la sección Incidentes.", icon="✅")
 
 
-def tab_monitoreo(cfg, fuente, ancho, saltar, movil, zona):
-    c_src, c_btn = st.columns([3, 2], vertical_alignment="bottom", gap="medium")
-    origen = None
-    with c_src:
-        if fuente == "Archivo de video":
-            archivo = st.file_uploader("Grabación a analizar", type=["mp4", "avi", "mov", "mkv", "webm"])
-            if archivo is not None:
-                carpeta = ruta("data/videos/subidos")
-                carpeta.mkdir(parents=True, exist_ok=True)
-                destino = carpeta / archivo.name
-                if not destino.exists() or destino.stat().st_size != archivo.size:
-                    destino.write_bytes(archivo.getbuffer())
-                origen = str(destino)
-        else:
-            origen = int(st.number_input("Cámara", 0, 5, 0, help="0 = cámara integrada del equipo"))
-    with c_btn:
-        b1, b2, _ = st.columns([1.4, 1, 0.4])
-        iniciar = b1.button("Iniciar vigilancia", type="primary", icon=":material/play_arrow:",
-                            disabled=origen is None)
-        b2.button("Detener", icon=":material/stop:")   # cualquier clic interrumpe el bucle
-    camara = "CAM-WEB" if fuente == "Cámara web" else ("CAM-PATRULLA" if movil else "CAM-01")
-
-    ph = {"banner": st.empty(), "kpi": st.empty()}
-    with st.container(key="oculto_audio"):
-        ph["audio"] = st.empty()
-    col_v, col_l = st.columns([7, 3], gap="small")
-    with col_v:
-        with st.container(key="card_cam"):
-            ph["cab"] = st.empty()
-            ph["imagen"] = st.empty()
-            ph["barra"] = st.empty()
-    with col_l:
-        with st.container(key="card_log"):
-            ui.md(st, ui.titulo_card("Bitácora", ui.nota("en vivo")))
-            ph["log"] = st.empty()
+def tab_monitoreo(col_v, col_p):
+    with col_p:
+        camaras, ancho, saltar, iniciar = controles()
+        ui.md(st, ui.rotulo("Escena"))
+        ph = {"kpi": st.empty()}
+        ui.md(st, ui.rotulo("Bitácora"))
+        ph["log"] = st.empty()
         ph["mapa"] = None
-        if movil:
-            with st.container(key="card_mapa"):
-                ui.md(st, ui.titulo_card("Recorrido de patrullaje", ui.nota("odometría visual")))
-                ph["mapa"] = st.empty()
+        if len(camaras) == 1 and camaras[0]["movil"]:
+            ui.md(st, ui.rotulo("Recorrido"))
+            ph["mapa"] = st.empty()
+        with st.container(key="oculto_audio"):
+            ph["audio"] = st.empty()
+    n = len(camaras)
+    with col_v:
+        if n == 1:
+            with st.container(key="zona_cam"):
+                ph["celdas"] = [st.empty()]
+        else:
+            with st.container(key=f"grid_cam_{'fila' if n == 2 else 'cuad'}"):
+                ph["celdas"] = []
+                for fila in range(0, n, 2):
+                    cols = st.columns(2, gap="small")
+                    ph["celdas"] += [cols[j].empty() for j in range(min(2, n - fila))]
+        ph["barra"] = st.empty()
 
     if iniciar:
-        ejecutar(cfg, origen, ancho, saltar, ph, camara)
+        ejecutar(camaras, ancho, saltar, ph)
         return
-    ui.md(ph["banner"], ui.banner("neutro", "Sistema en espera",
-                                  "Seleccione una fuente de video y pulse Iniciar vigilancia"))
-    ui.md(ph["kpi"], ui.kpis(kpis_monitor()))
-    ui.md(ph["cab"], ui.cabecera_camara(camara, zona or "Patrullaje", "espera"))
-    texto = ("Suba una grabación o seleccione la cámara web en la consola lateral."
-             if origen is None else "Fuente lista. Pulse <b>Iniciar vigilancia</b> para comenzar.")
-    ui.md(ph["imagen"], ui.sin_senal("SIN SEÑAL DE VIDEO", texto))
+    ui.md(ph["kpi"], ui.cifras(datos_escena()))
+    for cam, celda in zip(camaras, ph["celdas"]):
+        if cam["origen"] is None:
+            texto = ("Configure esta cámara en el panel derecho." if n > 1 else
+                     "Cargue una grabación, elija la webcam o conecte un celular en el panel derecho.")
+        else:
+            texto = "Fuente lista. Pulse Iniciar vigilancia."
+        ui.md(celda, ui.vista_camara(None, info=f"{cam['nombre']} · {bonito(cam['zona'] or 'Patrullaje')}",
+                                     vacio=texto))
     ui.md(ph["log"], ui.bitacora([]))
     if ph["mapa"] is not None:
         ui.md(ph["mapa"], ui.sin_senal("SIN RECORRIDO", "Aparecerá al iniciar el patrullaje.", "", chico=True))
@@ -331,6 +491,43 @@ def guardar_fotos(nombre, archivos):
         (carpeta / f.name).write_bytes(f.getbuffer())
 
 
+def captura_guiada():
+    """Abre la webcam y guía al trabajador hasta completar el círculo de puntos.
+
+    Las fotos quedan en st.session_state["capturas_registro"] (bytes JPG).
+    """
+    camara = CFG_BASE.get("camara_registro", 0)
+    cap = cv2.VideoCapture(camara)
+    if not cap.isOpened():
+        st.error("No se pudo abrir la cámara. Revise que esté conectada y que no la use otra aplicación.")
+        return
+    guia = CapturaGuiada(CFG_BASE["rostros"])
+    c1, c2, c3 = st.columns([1, 1.4, 1])
+    vista, texto = c2.empty(), c2.empty()
+    ultimo, t0 = None, time.time()
+    try:
+        while not guia.completo and time.time() - t0 < 60:
+            ok, frame = cap.read()
+            if not ok:
+                st.error("La cámara no entrega imágenes.")
+                return
+            vista.image(cv2.cvtColor(guia.procesar(frame), cv2.COLOR_BGR2RGB), width="stretch")
+            if guia.mensaje != ultimo:
+                ultimo = guia.mensaje
+                texto.markdown(f"<p style='text-align:center;font-size:1.05rem'>{ultimo}</p>",
+                               unsafe_allow_html=True)
+        # último cuadro con el check
+        vista.image(cv2.cvtColor(guia.procesar(frame), cv2.COLOR_BGR2RGB), width="stretch")
+    finally:
+        cap.release()
+    if guia.completo:
+        st.session_state["capturas_registro"] = [cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+                                                 for f in guia.fotos]
+        texto.success(f"Rostro registrado correctamente: {len(guia.fotos)} fotos capturadas.", icon="✅")
+    else:
+        texto.warning("Tiempo agotado. Vuelva a intentarlo con el rostro centrado y buena iluminación.")
+
+
 @st.dialog("Registrar personal autorizado", width="large")
 def dialogo_registro():
     c1, c2 = st.columns(2)
@@ -340,23 +537,45 @@ def dialogo_registro():
     area = c2.text_input("Área", placeholder="Ej. Producción")
     zonas = st.multiselect("Zonas restringidas autorizadas", ZONAS_RESTRINGIDAS, format_func=bonito,
                            placeholder="Ninguna: solo áreas generales")
-    fotos = st.file_uploader("Fotografías del rostro *", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
-                             key="fotos_registro", help="Entre 5 y 20 fotos nítidas, de frente y con ligeros giros de cabeza")
-    with st.expander("Tomar una foto con la cámara", icon=":material/photo_camera:"):
-        foto_cam = st.camera_input("Captura", label_visibility="collapsed")
+
+    metodo = st.segmented_control("Registro del rostro", ["Captura guiada con cámara", "Subir fotografías"],
+                                  default="Captura guiada con cámara")
+    fotos = []
+    capturas = st.session_state.get("capturas_registro", [])
+    if metodo == "Subir fotografías":
+        fotos = st.file_uploader("Fotografías del rostro *", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+                                 key="fotos_registro",
+                                 help="Entre 5 y 20 fotos nítidas, de frente y con ligeros giros de cabeza")
+    else:
+        st.caption("Coloque el rostro dentro del círculo y permanezca quieto. Los puntos se pondrán en verde "
+                   "a medida que se capturan las fotos.")
+        b1, b2 = st.columns(2)
+        if b1.button("Iniciar captura del rostro", icon=":material/photo_camera:",
+                     type="secondary" if capturas else "primary"):
+            st.session_state.pop("capturas_registro", None)
+            captura_guiada()
+            capturas = st.session_state.get("capturas_registro", [])
+        elif capturas:
+            st.success(f"Rostro capturado: {len(capturas)} fotos listas.", icon="✅")
+        if capturas and b2.button("Repetir captura", icon=":material/restart_alt:"):
+            st.session_state.pop("capturas_registro", None)
+            st.rerun(scope="fragment")
+
     st.caption("Las fotografías se usan solo para generar la plantilla biométrica del control de acceso.")
     if st.button("Registrar personal", type="primary", icon=":material/how_to_reg:"):
         clave = nombre.strip().replace(" ", "_")
         if not clave:
             st.error("El nombre es obligatorio.")
             return
-        if not fotos and foto_cam is None:
-            st.error("Agregue al menos una fotografía del rostro.")
+        if not fotos and not capturas:
+            st.error("Capture el rostro con la cámara o agregue al menos una fotografía.")
             return
         trab = cargar_trabajadores()
         guardar_fotos(clave, fotos)
-        if foto_cam is not None:
-            (carpeta_trabajador(clave) / f"cam_{time.strftime('%Y%m%d_%H%M%S')}.jpg").write_bytes(foto_cam.getvalue())
+        sello = time.strftime("%Y%m%d_%H%M%S")
+        for i, jpg in enumerate(capturas):
+            (carpeta_trabajador(clave) / f"guiada_{sello}_{i:02d}.jpg").write_bytes(jpg)
+        st.session_state.pop("capturas_registro", None)
         trab[clave] = {"codigo": codigo.strip(), "cargo": cargo.strip(), "area": area.strip(),
                        "zonas_autorizadas": zonas}
         guardar_trabajadores(trab)
@@ -460,9 +679,14 @@ def tab_personal():
 # ================================================================ incidentes
 def fecha_legible(p):
     try:
-        return time.strftime("%d/%m/%Y · %H:%M:%S", time.strptime(p.name, "ejecucion_%Y%m%d_%H%M%S"))
+        texto = time.strftime("%d/%m/%Y · %H:%M:%S", time.strptime(p.name, "ejecucion_%Y%m%d_%H%M%S"))
     except ValueError:
         return p.name
+    try:
+        cam = json.loads((p / "resumen.json").read_text(encoding="utf-8")).get("camara")
+        return f"{texto} · {cam}" if cam else texto
+    except (OSError, ValueError):
+        return texto
 
 
 def zip_carpeta(carpeta):
@@ -486,7 +710,7 @@ def tab_incidentes():
     if not corridas:
         with st.container(key="card_sin_inc"):
             ui.md(st, ui.sin_senal("SIN SESIONES REGISTRADAS",
-                                   "Inicie una vigilancia en la pestaña Monitoreo para generar registros."))
+                                   "Inicie una vigilancia en la sección Monitoreo para generar registros."))
         return
     c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
     sel = c1.selectbox("Sesión de vigilancia", corridas, format_func=fecha_legible)
@@ -574,7 +798,7 @@ def tab_ayuda():
     ui.md(st, ui.seccion("Procedimiento de operación", "Cuatro pasos para vigilar una zona"))
     ui.md(st, ui.pasos([
         ("Registrar personal", "En Personal autorizado, registre a cada trabajador con fotos de su rostro y sus zonas."),
-        ("Configurar", "En la consola lateral elija la fuente, el tipo de cámara y si la zona es restringida."),
+        ("Configurar", "En el panel derecho elija Una cámara o Varias cámaras, la fuente (video, webcam o celular) y la zona."),
         ("Vigilar", "En Monitoreo pulse Iniciar vigilancia. Detener guarda la sesión hasta ese momento."),
         ("Revisar", "En Incidentes revise la grabación y las evidencias, y descargue el informe PDF o el expediente."),
     ]))
@@ -877,26 +1101,25 @@ def tab_configuracion():
 
 
 # ================================================================ página
-cfg, fuente, ancho, saltar, movil, zona = barra_lateral()
-components.html(ui.barra_superior(estado_modulos()), height=70)
-t_mon, t_per, t_inc, t_est, t_met, t_conf, t_ayuda = st.tabs([
-    ":material/videocam: Monitoreo", ":material/badge: Personal autorizado", ":material/policy: Incidentes",
-    ":material/monitoring: Estadísticas", ":material/speed: Métricas", ":material/settings: Configuración",
-    ":material/help: Ayuda"])
-# El monitoreo se dibuja al final porque el análisis es un bucle largo:
-# así las demás pestañas ya están cargadas mientras corre el video.
-with t_per:
-    tab_personal()
-with t_inc:
-    tab_incidentes()
-with t_est:
-    tab_estadisticas()
-with t_met:
-    tab_metricas()
-with t_conf:
-    tab_configuracion()
-with t_ayuda:
-    tab_ayuda()
-with t_mon:
-    tab_monitoreo(cfg, fuente, ancho, saltar, movil, zona)
-ui.md(st, ui.pie())
+# Izquierda: la cámara (o el contenido de la sección). Derecha: marca, navegación y todo lo demás.
+SECCIONES = {
+    "Monitoreo": (":material/videocam:", None),
+    "Personal": (":material/badge:", tab_personal),
+    "Incidentes": (":material/policy:", tab_incidentes),
+    "Estadísticas": (":material/monitoring:", tab_estadisticas),
+    "Métricas": (":material/speed:", tab_metricas),
+    "Configuración": (":material/settings:", tab_configuracion),
+    "Ayuda": (":material/help:", tab_ayuda),
+}
+col_main, col_der = st.columns([3.3, 1], gap="large")
+with col_der:
+    panel = st.container(key="panel_der")
+with panel:
+    components.html(ui.marca_panel(estado_modulos()), height=104)
+    seccion = st.radio("Sección", list(SECCIONES), horizontal=True, key="nav", label_visibility="collapsed",
+                       format_func=lambda n: f"{SECCIONES[n][0]} {n}")
+if seccion == "Monitoreo":
+    tab_monitoreo(col_main, panel)
+else:
+    with col_main:
+        SECCIONES[seccion][1]()

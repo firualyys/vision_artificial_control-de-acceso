@@ -1,7 +1,8 @@
 trabajadores:
   Herbert:
-    codigo: '220364'
-    cargo: ingeniero en Redes
+    codigo: '12345'
+    cargo: servicio, practicante
     area: OTI
     zonas_autorizadas:
+    - Soldadura
     - Tableros_Electricos

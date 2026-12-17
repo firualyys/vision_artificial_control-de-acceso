@@ -1,0 +1,16 @@
+{
+  "camara": "CAM-WEB",
+  "frames": 258,
+  "duracion_video_s": 8.6,
+  "fps_promedio_proceso": 5.01,
+  "personas_distintas": 1,
+  "personas_no_autorizadas": 0,
+  "keyframes_vo": 0,
+  "eventos_por_tipo": {
+    "IDENTIFICADO": 1,
+    "PERSONA_CAIDA": 1
+  },
+  "identidades": [
+    "Herbert"
+  ]
+}

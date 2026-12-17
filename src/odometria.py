@@ -66,10 +66,17 @@ class OdometriaVisual:
         if np.median(np.linalg.norm(p1 - p0, axis=1)) < self.cfg["desplazamiento_min_px"]:
             return self.posicion
 
-        E, inl = cv2.findEssentialMat(p1, p0, self.K, cv2.RANSAC, 0.999, 1.0)
-        if E is None or E.shape != (3, 3):
+        # Con video casi estático o puntos degenerados, OpenCV puede lanzar una excepción
+        # (p. ej. la aserción de solvePoly). En ese caso se descarta este par de frames
+        # y se sigue con el siguiente en lugar de detener la aplicación.
+        try:
+            E, inl = cv2.findEssentialMat(p1, p0, self.K, cv2.RANSAC, 0.999, 1.0)
+            if E is None or E.shape[0] < 3 or E.shape[1] != 3:
+                return self.posicion
+            E = E[:3]          # si hay varias soluciones, se usa la primera
+            n_inl, R, t, _ = cv2.recoverPose(E, p1, p0, self.K, mask=inl)
+        except cv2.error:
             return self.posicion
-        n_inl, R, t, _ = cv2.recoverPose(E, p1, p0, self.K, mask=inl)
         if n_inl < self.cfg["min_inliers"]:
             return self.posicion
 

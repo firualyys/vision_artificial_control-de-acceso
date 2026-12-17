@@ -13,6 +13,7 @@ from .deteccion import DetectorSeguidor
 from .estado import EstadoPersona
 from .eventos import RegistroEventos, es_no_autorizada, evaluar_reglas
 from .odometria import OdometriaVisual
+from .pose import EstimadorPose, config_pose, evaluar_postura
 from .privacidad import aplicar_privacidad
 from .rostros import DESCONOCIDO, ReconocedorFacial
 from .utils import ruta
@@ -54,11 +55,22 @@ class SistemaVigilancia:
         self.fps_video = fps_video if 1 < fps_video <= 120 else 30.0
         self.con_panel = con_panel
 
-        self.salida = ruta(carpeta_salida) / time.strftime("ejecucion_%Y%m%d_%H%M%S")
-        self.salida.mkdir(parents=True, exist_ok=True)
+        # Una carpeta por cámara y sesión. Si varias cámaras arrancan en el mismo segundo,
+        # la siguiente usa el segundo siguiente para no mezclar sus registros.
+        base, t = ruta(carpeta_salida), time.time()
+        base.mkdir(parents=True, exist_ok=True)
+        while True:
+            self.salida = base / time.strftime("ejecucion_%Y%m%d_%H%M%S", time.localtime(t))
+            try:
+                self.salida.mkdir()
+                break
+            except FileExistsError:
+                t += 1
 
         self.detector = DetectorSeguidor(cfg["deteccion"])
         self.rostros = ReconocedorFacial(cfg["rostros"])
+        self.cfg_pose = config_pose(cfg)
+        self.pose = EstimadorPose(cfg)
         self.vo = OdometriaVisual(cfg["odometria"], ancho, alto)
         self.zonas = GestorZonas(cfg["zonas"])
         self.registro = RegistroEventos(self.salida, cfg["eventos"])
@@ -84,6 +96,8 @@ class SistemaVigilancia:
         t_video = idx / self.fps_video
 
         personas, objetos = self.detector.actualizar(frame)               # 1) detección + tracking
+        nueva_pose = self.pose.habilitado and idx % max(1, int(self.cfg_pose["cada_n_frames"])) == 0
+        poses = self.pose.estimar(frame, personas) if nueva_pose else {}  # 1b) pose de cada persona
         pos = self.vo.actualizar(frame, [t.box for t in personas + objetos])  # 2) odometría visual
         zona = self.zonas.actualizar(frame, pos)                          # 3) zona
         regla = self.zonas.regla(zona)
@@ -97,6 +111,8 @@ class SistemaVigilancia:
             est.segundos = (idx - est.primer_frame) / self.fps_video
             est.trayectoria.append(((t.box[0] + t.box[2]) // 2, t.box[3]))   # punto de los pies
             self.personas_unicas.add(t.id)
+            if nueva_pose:
+                est.pose = poses.get(t.id)
 
             # 4) reconocimiento facial (solo hasta confirmar la identidad)
             if self.rostros.habilitado and est.necesita_identificar() and idx % cfg["rostros"]["cada_n_frames"] == 0:
@@ -121,6 +137,9 @@ class SistemaVigilancia:
         for t in personas:
             alertas_por_id[t.id] = evaluar_reglas(self.estados[t.id], zona, regla, self.trabajadores,
                                                   cfg["eventos"])
+            if self.pose.habilitado:                                       # 6b) alertas por postura
+                alertas_por_id[t.id] += evaluar_postura(self.estados[t.id], self.estados[t.id].pose, t.box,
+                                                        self.fps_video, self.cfg_pose)
             if es_no_autorizada(alertas_por_id[t.id]):
                 no_autorizadas.add(t.id)
                 self.intrusos.add(t.id)
@@ -137,7 +156,8 @@ class SistemaVigilancia:
                 self.identidades.add(self.estados[t.id].identidad)
         dibujar_aruco(vis, self.zonas.ultimas_esquinas)
         dibujar_objetos(vis, objetos)
-        dibujar_personas(vis, personas, self.estados, alertas_por_id, no_autorizadas)
+        dibujar_personas(vis, personas, self.estados, alertas_por_id, no_autorizadas,
+                         esqueleto=self.pose.habilitado and self.cfg_pose["dibujar_esqueleto"])
         dibujar_hud(vis, self.camara, zona)
 
         dt = max(1e-3, time.time() - t_ini)

@@ -24,6 +24,10 @@ NIVEL = {  # tipo -> (texto, nivel, color)
     "ACCESO_INDEBIDO": ("Acceso indebido", "CRÍTICO", "#DC3C3D"),
     "SIN_IDENTIFICAR": ("Rostro no visible", "ALTO", "#E0703A"),
     "MERODEO": ("Permanencia prolongada", "MEDIO", "#C98A00"),
+    "PERSONA_CAIDA": ("Persona caída", "CRÍTICO", "#DC3C3D"),
+    "MANOS_ARRIBA": ("Manos arriba / auxilio", "CRÍTICO", "#DC3C3D"),
+    "POSTURA_AGACHADA": ("Persona agachada", "ALTO", "#E0703A"),
+    "CORRIENDO": ("Persona corriendo", "MEDIO", "#C98A00"),
     "IDENTIFICADO": ("Personal identificado", "INFO", "#0A8A1E"),
 }
 

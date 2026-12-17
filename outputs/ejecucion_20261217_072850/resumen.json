@@ -1,0 +1,15 @@
+{
+  "camara": "CAM-WEB",
+  "frames": 661,
+  "duracion_video_s": 22.0,
+  "fps_promedio_proceso": 4.88,
+  "personas_distintas": 1,
+  "personas_no_autorizadas": 0,
+  "keyframes_vo": 0,
+  "eventos_por_tipo": {
+    "IDENTIFICADO": 1
+  },
+  "identidades": [
+    "Herbert"
+  ]
+}

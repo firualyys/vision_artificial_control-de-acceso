@@ -13,6 +13,8 @@ MODELOS = {
         "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
     "yolov8n.pt":
         "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.pt",
+    "yolov8n-pose.pt":
+        "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n-pose.pt",
 }
 
 carpeta = ruta("models")
